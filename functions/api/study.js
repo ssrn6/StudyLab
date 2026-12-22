@@ -68,7 +68,7 @@ export async function onRequestPost({ request, env }) {
               `DOCUMENTS DE L'ÉTUDIANT :\n${source}\n\nDEMANDE :\n${prompt}`
           }
         ],
-        max_tokens: 3000
+        max_completion_tokens: 3000
       }
     );
 
