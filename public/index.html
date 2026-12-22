@@ -50,7 +50,84 @@ document.querySelectorAll('.navbtn').forEach(b=>b.onclick=()=>showView(b.dataset
 $('menu').onclick=()=>$('sidebar').classList.toggle('open');
 function sizeFmt(n){return n<1024? n+' o':(n/1024/1024).toFixed(2)+' Mo'}
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-async function readFile(file){let ext=file.name.split('.').pop().toLowerCase();if(file.size>15*1024*1024)throw Error('Fichier supérieur à 15 Mo');let text='';if(ext==='txt'||ext==='md'||ext==='csv')text=await file.text();else if(ext==='pdf'){if(!window.pdfjsLib)throw Error("Le lecteur PDF n'a pas pu être chargé. Vérifiez la connexion Internet.");let buf=await file.arrayBuffer();let pdf=await pdfjsLib.getDocument({data:buf}).promise;for(let p=1;p<=pdf.numPages;p++){let page=await pdf.getPage(p),content=await page.getTextContent();text+=content.items.map(x=>x.str).join(' ')+'\\n';}}else if(ext==='docx'){let ab=await file.arrayBuffer();let res=await mammoth.extractRawText({arrayBuffer:ab});text=res.value;}else if(ext==='pptx'){throw Error("L'import PPTX sera activé dans la prochaine intégration. Exportez la présentation en PDF pour l'importer.");}else throw Error('Format non pris en charge');return {id:crypto.randomUUID(),name:file.name,size:file.size,type:ext,text,words:(text.match(/\\S+/g)||[]).length,added:new Date().toLocaleDateString('fr-BE')}}
+
+async function readFile(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+
+  if (file.size > 15 * 1024 * 1024) {
+    throw Error('Fichier supérieur à 15 Mo');
+  }
+
+  let text = '';
+
+  if (['txt', 'md', 'csv'].includes(ext)) {
+    text = await file.text();
+
+  } else if (ext === 'pdf') {
+    if (!window.pdfjsLib) {
+      throw Error("Le lecteur PDF n'a pas pu être chargé. Vérifiez votre connexion Internet.");
+    }
+
+    const buffer = await file.arrayBuffer();
+
+    const pdf = await pdfjsLib.getDocument({
+      data: new Uint8Array(buffer),
+      disableWorker: true
+    }).promise;
+
+    const pages = [];
+
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+
+      const pageText = content.items
+        .filter(item => typeof item.str === 'string')
+        .map(item => item.str)
+        .join(' ');
+
+      pages.push(pageText);
+    }
+
+    text = pages.join('\n\n');
+
+    if (!text.trim()) {
+      throw Error("Aucun texte détecté. Ce PDF semble être un scan sans texte sélectionnable.");
+    }
+
+  } else if (ext === 'docx') {
+    if (!window.mammoth) {
+      throw Error("Le lecteur Word n'a pas pu être chargé.");
+    }
+
+    const ab = await file.arrayBuffer();
+    const res = await mammoth.extractRawText({ arrayBuffer: ab });
+    text = res.value;
+
+  } else if (ext === 'pptx') {
+    throw Error("L'import PPTX sera activé dans une prochaine intégration. Exportez la présentation en PDF.");
+
+  } else {
+    throw Error('Format non pris en charge');
+  }
+
+  const words = (text.match(/\S+/g) || []).length;
+
+  if (words === 0) {
+    throw Error("Aucun texte exploitable détecté dans ce fichier.");
+  }
+
+  return {
+    id: crypto.randomUUID(),
+    name: file.name,
+    size: file.size,
+    type: ext,
+    text,
+    words,
+    added: new Date().toLocaleDateString('fr-BE')
+  };
+}
+
 async function handleFiles(list){for(const f of list){try{let d=await readFile(f);docs.push(d);toast(f.name+' importé');}catch(e){toast(f.name+' : '+e.message,true)}}updateStats();renderDocs();renderContext()}
 $('files').addEventListener('change',e=>handleFiles([...e.target.files]));
 let drop=$('drop');['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('drag')}));['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('drag')}));drop.addEventListener('drop',e=>handleFiles([...e.dataTransfer.files]));
@@ -65,7 +142,25 @@ async function sendQuestion(){let q=$('question').value.trim();if(!q)return;if(!
 $('send').onclick=sendQuestion;$('question').addEventListener('keydown',e=>{if(e.key==='Enter')sendQuestion()});
 const prompts={flashcards:"Crée 12 flashcards à partir du cours. Format strict : une carte par bloc, QUESTION: ... puis RÉPONSE: ... . Ne complète pas avec des informations absentes du cours.",quiz:"Crée 10 QCM basés uniquement sur les cours. Pour chaque question, donne 4 propositions A-D, indique la bonne réponse et explique pourquoi. Format clair et numéroté.",summary:"Rédige une synthèse de révision structurée et complète basée uniquement sur les documents : définitions, mécanismes, étapes, comparaisons et points essentiels. Signale les éléments absents.",exam:"Crée un examen blanc universitaire basé sur les cours : 8 questions ouvertes progressives, consignes précises, puis corrigé détaillé séparé."};
 async function generate(type){if(!docs.length){toast('Importez d’abord un cours.',true);showView('courses');return}let target=type==='flashcards'?'flashArea':type==='quiz'||type==='exam'?'quizArea':'summaryArea';showView(type==='flashcards'?'flashcards':type==='quiz'||type==='exam'?'quiz':'summary');$(target).textContent='Génération en cours…';try{let out=await apiCall(type,prompts[type]);if(type==='flashcards'){cards=parseCards(out);renderFlashcards();}else if(type==='quiz'||type==='exam'){$(target).innerHTML='<div class="generated">'+escapeHtml(out)+'</div>'}else $(target).innerHTML='<div class="generated">'+escapeHtml(out)+'</div>';}catch(e){$(target).textContent='La génération IA nécessite la configuration du serveur. '+e.message;toast(e.message,true)}}
-function parseCards(s){let blocks=s.split(/(?=QUESTION\\s*:)/i).map(x=>x.trim()).filter(Boolean);let arr=blocks.map(b=>{let m=b.match(/QUESTION\\s*:\\s*([\\s\\S]*?)RÉPONSE\\s*:\\s*([\\s\\S]*)/i);return m?{q:m[1].trim(),a:m[2].trim()}:null}).filter(Boolean);return arr.length?arr:[{q:'Flashcards générées',a:s}]}
+
+function parseCards(s) {
+  const blocks = s.split(/(?=QUESTION\s*:)/i)
+    .map(x => x.trim())
+    .filter(Boolean);
+
+  const arr = blocks.map(b => {
+    const m = b.match(/QUESTION\s*:\s*([\s\S]*?)RÉPONSE\s*:\s*([\s\S]*)/i);
+
+    return m
+      ? { q: m[1].trim(), a: m[2].trim() }
+      : null;
+  }).filter(Boolean);
+
+  return arr.length
+    ? arr
+    : [{ q: 'Flashcards générées', a: s }];
+}
+
 function renderFlashcards(){if(!cards.length)return;$('flashArea').classList.add('hidden');$('flashControls').classList.remove('hidden');cardIndex=0;cardBack=false;drawCard();updateStats()}
 function drawCard(){let c=cards[cardIndex];$('flashCard').innerHTML='<div><small>'+ (cardBack?'RÉPONSE':'QUESTION')+' · TOUCHER POUR RETOURNER</small>'+escapeHtml(cardBack?c.a:c.q)+'</div>';$('flashCount').textContent=(cardIndex+1)+' / '+cards.length}
 function flipCard(){cardBack=!cardBack;drawCard()}function moveCard(n){cardIndex=(cardIndex+n+cards.length)%cards.length;cardBack=false;drawCard()}
